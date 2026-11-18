@@ -115,6 +115,7 @@ final class NativeBridgeJobs {
         String requestId = NativeBridge.nonblank(request.get("request_id"), "request_id");
         var arguments = new HashMap<>(request);
         arguments.remove("token");
+        boolean compact = "simulate_physics".equals(operation) && Boolean.TRUE.equals(arguments.remove("compact"));
         var fingerprint = fingerprint(arguments);
         JobReport replay;
         synchronized (NativeBridgeJobs.class) {
@@ -127,6 +128,7 @@ final class NativeBridgeJobs {
                 track(job.id);
                 jobs.put(job.id, job);
                 requests.put(requestId, job);
+                var queued = job.status;
                 Runnable run = () -> {
                     job.update("running", null, null);
                     try { job.update("succeeded", job.retainResult(work.call()), null); }
@@ -135,14 +137,14 @@ final class NativeBridgeJobs {
                 };
                 if (background) workers.execute(run);
                 else SwingUtilities.invokeLater(run);
-                return job.status;
+                return compact ? queued : job.status;
             }
             if (!existing.arguments.equals(fingerprint))
                 throw new IllegalArgumentException("request_id already belongs to a different request");
-            replay = snapshot(existing);
+            replay = snapshot(existing, compact);
         }
         try (replay) {
-            return report(replay, Map.of());
+            return report(replay, compact ? Map.of("compact", true) : Map.of());
         } catch (IOException error) {
             throw new IllegalStateException("Could not read the completed job result", error);
         }
@@ -218,7 +220,7 @@ final class NativeBridgeJobs {
                 checkExpired(jobId, requestId);
                 throw new IllegalArgumentException("Job not found in this bridge session");
             }
-            snapshot = snapshot(job);
+            snapshot = snapshot(job, Boolean.TRUE.equals(request.get("compact")));
         }
         try (snapshot) { return report(snapshot, request); }
     }
@@ -227,31 +229,38 @@ final class NativeBridgeJobs {
         @Override public void close() { if (trace != null) trace.close(); }
     }
 
-    private static JobReport snapshot(Job job) {
+    private static JobReport snapshot(Job job, boolean compact) {
         var status = job.status;
         var trace = "succeeded".equals(status.get("state")) ? job.trace : null;
-        return new JobReport(status, trace == null ? null : trace.acquire(), trace == null ? 0 : trace.count);
+        if (trace == null) return new JobReport(status, null, -1);
+        return new JobReport(status, compact ? null : trace.acquire(), trace.count);
     }
 
     private static Map<String,Object> report(JobReport job, Map<String,Object> request) throws IOException {
         var status = job.status;
         if (!"succeeded".equals(status.get("state"))) return status;
         boolean page = request.containsKey("frame_offset") || request.get("frame_limit") != null;
-        if (job.trace == null && !page) return status;
+        boolean compact = Boolean.TRUE.equals(request.get("compact"));
+        if (job.count < 0 && !page && !compact) return status;
         if (!(status.get("result") instanceof Map<?,?> result)) return status;
         var frames = result.get("frames") instanceof List<?> list ? list : null;
-        if (frames == null && job.trace == null) return status;
-        int total = job.trace == null ? frames.size() : job.count;
+        if (frames == null && job.count < 0) return status;
+        int total = job.count < 0 ? frames.size() : job.count;
         int offset = NativeBridge.integer(request, "frame_offset", 0);
         int limit = NativeBridge.integer(request, "frame_limit", Integer.MAX_VALUE);
         if (offset < 0 || limit < 1) throw new IllegalArgumentException("Invalid physics frame page");
         int start = Math.min(total, offset);
         int end = (int) Math.min(total, (long) start + limit);
         var data = new LinkedHashMap<Object,Object>(result);
-        data.put("frames", job.trace == null ? frames.subList(start, end) : job.trace.read(start, end));
-        if (page) {
+        if (compact) {
+            data.remove("frames");
             data.put("frame_count", total);
-            data.put("next_frame_offset", end < total ? end : null);
+        } else {
+            data.put("frames", job.trace == null ? frames.subList(start, end) : job.trace.read(start, end));
+            if (page) {
+                data.put("frame_count", total);
+                data.put("next_frame_offset", end < total ? end : null);
+            }
         }
         var reply = new LinkedHashMap<>(status);
         reply.put("result", data);

@@ -4,11 +4,11 @@
 
 Windows x64 で MCP stdio を通じて Live2D Cubism Editor **5.3.03** と **5.3.04** を操作できます。93 個のツールから、起動中のエディタのモデリング、アニメーション、物理演算、レンダリング、書き出しの各機能を呼び出せます。キャンバスのプレビューには Cubism 公式のローカル WebSocket API を使用します。
 
-**v0.4.2 のソース**では、ネイティブブリッジに相互認証を追加しました。プレビューのリダイレクト、出力パスの競合、編集引数のオーバーフローも修正しました。両バージョンで 93 個すべてのツールの回帰テストに合格しています。 [検証記録](VALIDATION.md)
+**v0.5.0 候補版**では、一括名前変更、物理演算ジョブ、タイムライン編集、繰り返しの事前確認を効率化しました。グルーのキー追加の事前確認、テクスチャのオフセット、描画範囲、比較元画像の検証も修正しました。 [検証記録](VALIDATION.md)
 
 ## ダウンロード
 
-公開済みのポータブル版は `v0.4.1` です。`v0.4.2` の修正を使うには、下記の手順でソースからインストールするか、ポータブル版をビルドしてください。
+公開済みのポータブル版は `v0.4.1` です。v0.5.0 候補版は、下記の手順でソースからビルドできます。
 
 - [Windows x64 ポータブル版 ZIP](https://github.com/OranImp/cubism53-native-mcp/releases/latest/download/Cubism53-Native-MCP-win-x64.zip)
 - [SHA-256 チェックサムファイル](https://github.com/OranImp/cubism53-native-mcp/releases/latest/download/Cubism53-Native-MCP-win-x64.zip.sha256)
@@ -182,6 +182,9 @@ ZIP と SHA-256 チェックサムファイルが生成されます。サード�
 - PSD の再読み込み前に `plan_psd_reimport` で競合を確認します。見つからないレイヤーに対応する既存のオブジェクトは保持されます。復帰したレイヤーが同じ PSD の履歴と一意に対応する場合は、元のマテリアルを更新します。競合を解消するには候補の `key` を `layer_map` に入れてもう一度事前確認します。履歴のキーは `ソースGUID:レイヤーキー` の形式です。新しいレイヤーとして作成する場合は、対応先に `new` を指定します。
 - `edit_batch` では `mode=plan` で計画を作り、同じ編集内容と `plan_id` を送信して適用します。パーツの移動は指定した順番で検証されます。関連するドキュメントの状態が変わると計画は無効になります。
 - 5.3.03 のエディタの SDK 書き出しではアートパスが省略されます。表示中のアートパスやクリッピングに使われるアートパスがあるモデルは、`export_runtime_package` で書き出しが中断されます。`export_runtime_model` では省略に関する警告が返ります。
+- `preflight_runtime_export`、`export_runtime_model`、`export_runtime_package` で `target_version="5.0"` または `"5.3"` を指定できます。既定値は 5.3 です。書き出した MOC3 の形式を検証し、`moc_version` を返します。5.0 ではパーツのオフスクリーン描画や拡張ブレンドモードを使用したモデルが拒否されます。Web 5-r.2 の独立した実行環境での検証は未完了です。
+- `simulate_physics(execution="job", compact=true)` または `job_status(compact=true)` で状態とフレーム数を取得できます。フレームの内容は `job_status` のページ指定で取得します。`batch_edit_timeline` と `remove_timeline_keys` で `compact=true` を指定すると、変更したキーだけが返ります。
+- ポーズ比較では、マニフェストに記録された SHA-256 で比較元の PNG を検証します。比較結果には `baseline_sha256_verified` が含まれます。
 - `objects` では `sections`、`part_guid`、`parameter_id`、`object_types` を指定できます。型には `CArtMeshSource` のように、ツールが返した名前を使います。`parameter_id` は通常パラメータやブレンドシェイプへの直接のバインドを対象とします。`object` では `form_guids` でキーフォームを絞り込み、`geometry=false` で頂点、トポロジー、UV を省略できます。
 - `simulate_physics` は既定でフレームごとの出力を返します。`result_mode=summary` で出力の範囲を取得でき、`output_parameter_ids` で出力を絞り込めます。`execution=job` と `request_id` を指定すると、状態を非同期で確認できます。4K 以上のレンダリングはレンダリング枠を専有します。メモリが不足する場合は、描画用バッファを確保する前にエラーが返ります。
 - 表情データの `Add` は加算、`Multiply` は乗算、`Overwrite` は絶対値での上書きです。ランタイムパッケージの事前確認と書き出しでは同じ添付ファイル検証が使われ、診断結果には対象ファイルとフィールドが含まれます。

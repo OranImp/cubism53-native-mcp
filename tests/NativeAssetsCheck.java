@@ -109,7 +109,8 @@ public final class NativeAssetsCheck {
     }
 
     private static void checkAttachments(Path workspace) throws Exception {
-        var check = new NativeBridgeAssets.RuntimeCheck("test", "5.3", "", Set.of("ParamX"), Set.of(), List.of(), List.of());
+        var check = new NativeBridgeAssets.RuntimeCheck("test", NativeBridgeAssets.RuntimeFormat.SDK_53,
+            "", Set.of("ParamX"), Set.of(), List.of(), List.of(), List.of());
         String valid = "{\"Parameters\":[{\"Id\":\"ParamX\",\"Value\":1}]}";
         Files.writeString(workspace.resolve("ok.exp3.json"), valid);
         var diagnostics = new ArrayList<Map<String,Object>>();
@@ -154,18 +155,23 @@ public final class NativeAssetsCheck {
     }
 
     private static void checkRuntime(Path workspace) throws Exception {
-        byte[] moc = "MOC3".getBytes(StandardCharsets.US_ASCII);
+        byte[] moc = {'M', 'O', 'C', '3', 6};
         byte[] model = "{\"FileReferences\":{\"Moc\":\"unit.moc3\",\"Textures\":[\"tex/texture_00.png\"]}}"
             .getBytes(StandardCharsets.UTF_8);
         var files = List.of(new Pair<>("unit.moc3", moc), new Pair<>("unit.model3.json", model),
             new Pair<>("tex/texture_00.png", new byte[]{1}));
         var empty = new NativeBridgeAssets.RuntimeAssets(Map.of(), Map.of(), List.of(), null);
-        var export = new NativeBridgeAssets.RuntimeExport("unit", "5.3", List.of(), empty, files);
+        var export = new NativeBridgeAssets.RuntimeExport("unit", NativeBridgeAssets.RuntimeFormat.SDK_53, List.of(), empty, files);
         NativeBridgeAssets.writeRuntime(export, workspace, workspace.resolve("package"), 0);
         if (!Files.isRegularFile(workspace.resolve("package/unit.model3.json"))) throw new AssertionError("Missing Model3");
 
+        var wrongFormat = new NativeBridgeAssets.RuntimeExport("unit", NativeBridgeAssets.RuntimeFormat.SDK_50, List.of(), empty, files);
+        Path mismatched = workspace.resolve("wrong-format");
+        reject("differs from requested SDK format", () -> NativeBridgeAssets.writeRuntime(wrongFormat, workspace, mismatched, 0));
+        if (Files.exists(mismatched)) throw new AssertionError("Wrong MOC version was published");
+
         var bad = new NativeBridgeAssets.RuntimeAssets(Map.of("../escape.exp3.json", new byte[]{1}), Map.of(), List.of(), null);
-        var badExport = new NativeBridgeAssets.RuntimeExport("unit", "5.3", List.of(), bad, files);
+        var badExport = new NativeBridgeAssets.RuntimeExport("unit", NativeBridgeAssets.RuntimeFormat.SDK_53, List.of(), bad, files);
         Path target = workspace.resolve("broken-package");
         reject("Unsafe native package member", () -> NativeBridgeAssets.writeRuntime(badExport, workspace, target, 0));
         if (Files.exists(target) || Files.exists(workspace.resolve("escape.exp3.json")))

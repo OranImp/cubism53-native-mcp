@@ -394,20 +394,33 @@ final class NativeBridgeAnimation {
         for (var point : sequence.getPoints()) existing.add(point.getPos());
         if (!existing.containsAll(frames)) throw new IllegalArgumentException("One or more timeline keys are missing");
         editCurve(doc, track, sequence, "Remove timeline keys", () -> frames.forEach(sequence::removeDoubleValueAuto));
-        response.put("keys", timelineKeys(sequence, track, scene, Long.MIN_VALUE, Long.MAX_VALUE));
+        if (Boolean.TRUE.equals(request.get("compact")))
+            response.put("removed_frames", frames.stream().map(frame -> displayFrame(track, frame, scene)).toList());
+        else response.put("keys", timelineKeys(sequence, track, scene, Long.MIN_VALUE, Long.MAX_VALUE));
         return response;
     }
 
     private static List<?> timelineKeys(CMutableSequence sequence, CMvTrack_Live2DModel_Source track,
                                         boolean scene, long start, long end) {
-        return Arrays.stream(sequence.getPoints()).filter(point -> {
-            long frame = displayFrame(track, point.getPos(), scene);
-            return frame >= start && frame <= end;
-        }).map(point -> {
+        var points = sequence.getPoints();
+        long offset = scene ? frameOffset(track) : 0;
+        int low = 0, high = points.length;
+        while (low < high) {
+            int mid = (low + high) >>> 1;
+            if (points[mid].getPos() + offset < start) low = mid + 1;
+            else high = mid;
+        }
+        var keys = new ArrayList<Object>();
+        for (int i = low; i < points.length && points[i].getPos() + offset <= end; i++) {
+            var point = points[i];
             int frame = point.getPos();
-            var type = sequence.getCurveType(frame);
-            return map("frame", displayFrame(track, frame, scene), "value", point.getValue(), "interpolation", type.name().toLowerCase(Locale.ROOT));
-        }).toList();
+            keys.add(keyInfo(track, scene, frame, point.getValue(), sequence.getCurveType(frame)));
+        }
+        return keys;
+    }
+
+    private static Object keyInfo(CMvTrack_Live2DModel_Source track, boolean scene, int frame, Object value, CCurveType type) {
+        return map("frame", displayFrame(track, frame, scene), "value", value, "interpolation", type.name().toLowerCase(Locale.ROOT));
     }
 
     private static Object setKeys(CSceneDocument doc, Map<String,Object> request) {
@@ -468,10 +481,11 @@ final class NativeBridgeAnimation {
             var parameter = trackParameter(track, id);
             var sequence = curve(track, parameter);
             var keys = parseKeys(doc, track, parameter, (List<?>) row.get("keys"), scene);
+            var removals = (List<?>) row.get("remove_frames");
             var existing = new HashSet<Integer>();
-            for (var point : sequence.getPoints()) existing.add(point.getPos());
+            if (!removals.isEmpty()) for (var point : sequence.getPoints()) existing.add(point.getPos());
             var remove = new LinkedHashSet<Integer>();
-            for (Object frameValue : (List<?>) row.get("remove_frames")) {
+            for (Object frameValue : removals) {
                 int frame = scene ? localFrame(doc, track, integer(frameValue, "frame"), true) : integer(frameValue, "frame");
                 if (!existing.contains(frame) || keys.containsKey(frame) || !remove.add(frame))
                     throw new IllegalArgumentException("Removal must name a distinct existing key outside the upserts: " + frame);
@@ -492,9 +506,16 @@ final class NativeBridgeAnimation {
             throw error;
         }
         finishTrackEdit(doc, undo);
-        return map("document_uid", doc.getDocumentUID(), "curves", edits.stream().map(edit ->
-            map("track_guid", edit.track.getGuid().getUuidString(), "parameter_id", edit.parameter,
-                "keys", timelineKeys(edit.sequence, edit.track, scene, Long.MIN_VALUE, Long.MAX_VALUE))).toList());
+        boolean compact = Boolean.TRUE.equals(request.get("compact"));
+        return map("document_uid", doc.getDocumentUID(), "curves", edits.stream().map(edit -> {
+            var row = map("track_guid", edit.track.getGuid().getUuidString(), "parameter_id", edit.parameter);
+            if (compact) {
+                row.put("keys", edit.keys.values().stream().map(key -> keyInfo(edit.track, scene, key.frame,
+                    edit.sequence.getDoubleValue(key.frame), edit.sequence.getCurveType(key.frame))).toList());
+                row.put("removed_frames", edit.remove.stream().map(frame -> displayFrame(edit.track, frame, scene)).toList());
+            } else row.put("keys", timelineKeys(edit.sequence, edit.track, scene, Long.MIN_VALUE, Long.MAX_VALUE));
+            return row;
+        }).toList());
     }
 
     private static void editCurve(CSceneDocument doc, CMvTrack_Live2DModel_Source track,

@@ -4,11 +4,11 @@
 
 Operate Live2D Cubism Editor **5.3.03** and **5.3.04** on Windows x64 through MCP stdio. The bridge provides 93 tools and calls the running editor's native modeling, animation, physics, rendering, and export functions. Canvas preview uses Cubism's official local WebSocket API.
 
-**v0.4.2 source** adds mutual authentication to the native bridge and fixes preview redirects, output path races, and overflow in edit arguments. All 93 tools passed regression checks on both editor builds. [Validation record](VALIDATION.md)
+**The v0.5.0 candidate** reduces work in bulk renaming, physics jobs, timeline edits and repeated preflights. It also fixes Glue key preflight, texture offsets, render crops and baseline verification. [Validation record](VALIDATION.md)
 
 ## Downloads
 
-The current published portable bundle is `v0.4.1`. Follow the source installation or portable build instructions below to use the `v0.4.2` fixes.
+The published portable bundle is `v0.4.1`. Follow the build instructions below to package the v0.5.0 candidate from source.
 
 - [Windows x64 portable ZIP](https://github.com/OranImp/cubism53-native-mcp/releases/latest/download/Cubism53-Native-MCP-win-x64.zip)
 - [SHA-256 checksum file](https://github.com/OranImp/cubism53-native-mcp/releases/latest/download/Cubism53-Native-MCP-win-x64.zip.sha256)
@@ -182,6 +182,9 @@ The build produces the ZIP and its SHA-256 file. Third-party runtimes and their 
 - Use `plan_psd_reimport` to check for conflicts before reimporting. Existing objects for missing layers stay in the model. When a restored layer uniquely matches a historical layer from the same PSD source, reimport updates the original material. To resolve a conflict, put the selected candidate's `key` in `layer_map` and run preflight again. Historical keys have the form `source_GUID:layer_key`. Use `new` as the mapping value to create a layer explicitly.
 - Call `edit_batch` with `mode=plan`, then submit the same edits with `plan_id`. The tool checks part moves in sequence. Changes to relevant document state invalidate the plan.
 - The native 5.3.03 SDK exporter omits ArtPaths. `export_runtime_package` blocks models with visible ArtPaths or ArtPaths used for clipping. `export_runtime_model` reports omissions as warnings.
+- `preflight_runtime_export`, `export_runtime_model`, and `export_runtime_package` accept `target_version="5.0"` or `"5.3"`. The default is 5.3. Exports verify the actual MOC3 format and return `moc_version`. The 5.0 target rejects part offscreen rendering and extended blend modes. Independent Web 5-r.2 runtime validation is pending.
+- Use `simulate_physics(execution="job", compact=true)` or `job_status(compact=true)` for state and frame counts. Use paged `job_status` to retrieve individual frames. The `compact=true` option on `batch_edit_timeline` and `remove_timeline_keys` returns the keys written or removed.
+- Pose comparisons verify the baseline PNG against its SHA-256 in the manifest. Comparison manifests record the result in `baseline_sha256_verified`.
 - `objects` accepts `sections`, `part_guid`, `parameter_id`, and `object_types`. Use the returned type name, such as `CArtMeshSource`. `parameter_id` matches direct normal parameter or Blend Shape bindings. `object` accepts `form_guids` to restrict the keyforms returned and `geometry=false` to omit vertices, topology, and UVs.
 - `simulate_physics` returns the frame-by-frame trace by default. Use `result_mode=summary` for ranges, `output_parameter_ids` to select outputs, or `execution=job` with `request_id` to poll asynchronously. Renders at 4K or higher reserve exclusive rendering capacity. If memory is insufficient, the render reports an error before allocating its buffers.
 - For expressions, `Add` is a delta, `Multiply` is a factor, and `Overwrite` sets an absolute value. Runtime package preflight and export use the same attachment checks. Diagnostics identify the file and field.

@@ -199,7 +199,8 @@ async def check_upgrade(previous, spec, env, profile):
     print('OLD_BRIDGE_REJECTED_AND_STOPPED_FOR_UPGRADE', flush=True)
 
 
-async def exercise(spec, env, work, legacy, expected_version, probe, preview_port, editor, pid, high_resolution, performance):
+async def exercise(spec, env, work, legacy, expected_version, probe, preview_port, editor, pid,
+                   high_resolution, performance, performance_scope):
     config = StdioServerParameters(command=spec['command'], args=spec['args'], env={
         'PATH':env['PATH'], 'LOCALAPPDATA':env['LOCALAPPDATA'], 'CUBISM53_EDITOR_PID':env['CUBISM53_EDITOR_PID'],
         'PYTHONDONTWRITEBYTECODE':'1',
@@ -227,6 +228,11 @@ async def exercise(spec, env, work, legacy, expected_version, probe, preview_por
         assert len(first['adapter_build_id']) == 64
         assert (await invoke('status'))['editor_version'] == expected_version
         assert sum(bool(item.get('already_connected')) for item in (first, second)) == 1
+        extended = 'target_version' in definitions['cubism_native_export_runtime_model']['inputSchema']['properties']
+        if performance and performance_scope == 'assets':
+            await check_performance(invoke, work, pid, extended, performance_scope)
+            return definitions
+
         async def reopen(path):
             await invoke('open_project', path=path)
             for _ in range(30):
@@ -530,9 +536,9 @@ async def exercise(spec, env, work, legacy, expected_version, probe, preview_por
         assert not (await invoke('status'))['documents']
         print('PSD_UNDO_REDO_REOPEN_PIXELS_OK', flush=True)
         print('PHYSICS_RUNTIME_AND_ANIMATION_EXPORT_OK', flush=True)
-        await check_expansion(invoke, work, editor, pid, probe, high_resolution)
+        await check_expansion(invoke, work, editor, pid, probe, high_resolution, extended)
         if performance:
-            await check_performance(invoke, work, pid, performance == 'candidate')
+            await check_performance(invoke, work, pid, extended, performance_scope)
         if probe:
             assert successful == set(definitions), sorted(set(definitions) - successful)
             print(f'ALL_{len(successful)}_TOOLS_INVOKED_SUCCESSFULLY', flush=True)
@@ -544,6 +550,15 @@ async def schemas(server):
         await session.initialize()
         return {tool.name:tool.model_dump(mode='json') for tool in (await session.list_tools()).tools}
 
+def without_numeric_bounds(schema):
+    if isinstance(schema, dict):
+        return {key: without_numeric_bounds(value) for key, value in schema.items()
+                if key not in ('minimum', 'maximum')}
+    if isinstance(schema, list):
+        return [without_numeric_bounds(value) for value in schema]
+    return schema
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--package', type=Path, required=True)
@@ -554,6 +569,8 @@ def main():
     parser.add_argument('--native-probe', action='store_true', help='Test editor undo and preview via a dedicated test agent')
     parser.add_argument('--high-resolution', action='store_true', help='Render and compare 4K and 8K; requires psutil')
     parser.add_argument('--performance', choices=['baseline', 'candidate'], help='Run isolated performance samples; requires psutil')
+    parser.add_argument('--performance-scope', choices=['all', 'runtime', 'assets'], default='all',
+                        help='Run only runtime samples after regression, or asset samples in a fresh editor')
     options = parser.parse_args()
     portable = options.package.resolve(strict=True)
     editor = options.editor_home.resolve(strict=True)
@@ -612,11 +629,12 @@ def main():
             probe = native_probe(portable, editor, root, process.pid, expected) if options.native_probe else None
             definitions = asyncio.run(asyncio.wait_for(exercise(
                 spec, env, folder, legacy, expected, probe, preview_port, editor, process.pid,
-                options.high_resolution, options.performance), 420 if options.performance else 240))
-            assert definitions == asyncio.run(schemas(ROOT / 'server.py'))
-            if baseline:
+                options.high_resolution, options.performance, options.performance_scope), 420 if options.performance else 240))
+            source = baseline if options.performance == 'baseline' and baseline else ROOT / 'server.py'
+            assert definitions == asyncio.run(schemas(source))
+            if baseline and source != baseline:
                 previous = asyncio.run(schemas(baseline))
-                assert len(previous) == 84 and previous.keys() <= definitions.keys()
+                assert len(previous) in (84, 93) and previous.keys() <= definitions.keys()
                 additions = {'status': {'lightweight'}, 'objects': {'offset', 'limit'},
                              'open_project': {'wait_seconds'}, 'close_saved': {'wait_seconds'},
                              'undo': {'expected_revision'}, 'redo': {'expected_revision'}, 'edit_batch': {'expected_revision'},
@@ -631,7 +649,10 @@ def main():
                              'set_timeline_keys': {'frame_space'},
                              'get_timeline_keys': {'frame_space', 'start_frame', 'end_frame'},
                              'remove_timeline_keys': {'frame_space'}, 'sample_timeline_parameters': {'frame_space'},
-                             'batch_edit_timeline': {'frame_space'}}
+                             'batch_edit_timeline': {'frame_space'}} if len(previous) == 84 else {}
+                for op in ('batch_edit_timeline', 'remove_timeline_keys', 'simulate_physics', 'job_status'):
+                    additions.setdefault(op, set()).add('compact')
+                additions['export_runtime_model'] = {'target_version'}
                 for name, old in previous.items():
                     current = definitions[name]
                     if name == 'cubism_native_connect':
@@ -647,6 +668,11 @@ def main():
                         if '$defs' in old['inputSchema']:
                             schema['$defs'] = {key: current_defs[key] for key in old['inputSchema']['$defs']}
                         current = {**current, 'inputSchema': schema}
+                    field = {'cubism_native_render_pose_set': 'crop',
+                             'cubism_native_replace_mesh_texture_resized': 'origin_offset'}.get(name)
+                    if field:
+                        props = current['inputSchema']['properties']
+                        props[field] = without_numeric_bounds(props[field])
                     assert current == old, name
             print(json.dumps({'editor_version':expected, 'portable_tools':len(definitions), 'system_python_java_git_on_path':False,
                 'source_schema_match':True,'cc_switch_and_dsh_specs_match':True}),flush=True)

@@ -99,7 +99,7 @@ final class NativeBridgeModel {
         for (Object value : (List<?>) request.get("parameter_keys")) {
             var row = (Map<?,?>) value;
             String object = nonblank(row.get("object_guid"), "object_guid");
-            var item = findObject(source, object);
+            var item = findKeyformObject(source, object);
             var parameter = findParameter(source, nonblank(row.get("parameter_id"), "parameter_id"));
             if (!parameter.isNormal()) throw new IllegalArgumentException("Normal parameters only");
             var byParameter = proposed.computeIfAbsent(object, key -> new LinkedHashMap<>());
@@ -114,7 +114,7 @@ final class NativeBridgeModel {
             }
         }
         for (var edit : proposed.entrySet()) {
-            var item = findObject(source, edit.getKey());
+            var item = findKeyformObject(source, edit.getKey());
             var byParameter = edit.getValue();
             for (var binding : item.getKeyformGridSource().getKeyformBindings())
                 byParameter.computeIfAbsent(binding.getParameterId().toString(), key -> new LinkedHashSet<>()).addAll(binding.getKeys());

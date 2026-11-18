@@ -11,7 +11,7 @@ import time
 from PIL import Image
 
 
-async def check_expansion(invoke, work, editor, pid, probe, high_resolution):
+async def check_expansion(invoke, work, editor, pid, probe, high_resolution, extended=False):
     async def reopen(path, *, document_type=None):
         opened = await invoke('open_project', path=path)
         if 'document_uid' in opened:
@@ -107,6 +107,22 @@ async def check_expansion(invoke, work, editor, pid, probe, high_resolution):
     assert paint in planned['materials'][0]['remaining_mesh_guids']
     glue = await model('create_glue', mesh_a_guid=paint, mesh_b_guid=duplicate,
                        pairs=[{'a_uid': full['vertex_uids'][0], 'b_uid': target['vertex_uids'][0]}])
+    if extended:
+        keys = {'object_guid': glue['guid'], 'parameter_id': 'ParamAngleX', 'values': [0, 10, 10]}
+        plan = await model('preflight_model_edit', parameter_keys=[keys])
+        assert plan['ready'], plan
+        edited = await model('add_parameter_keys', **keys)
+        assert len(edited['forms']) == 2
+        await model('undo')
+        assert len((await model('list_glues'))['glues'][0]['forms']) == 1
+        await model('redo')
+        assert len((await model('list_glues'))['glues'][0]['forms']) == 2
+        await model('preflight_model_edit', parameter_keys=[{**keys, 'values': [1000]}], reject='outside')
+        assert (await model('save_as_new', path='glue-keys.cmo3'))['saved']
+        await model('close_saved', wait_seconds=6)
+        doc = await reopen('glue-keys.cmo3')
+        restored = (await model('list_glues'))['glues'][0]
+        assert restored['guid'] == glue['guid'] and restored['forms'] == edited['forms']
     planned = await model('plan_delete_objects', object_guids=[duplicate])
     assert any(blocker['kind'] == 'glue' for blocker in planned['blockers'])
     assert planned['glues'][0]['guid'] == glue['guid']
@@ -157,6 +173,22 @@ async def check_expansion(invoke, work, editor, pid, probe, high_resolution):
     await model('set_visibility', object_guid=path['guid'], visible=False)
     check = await model('preflight_runtime_export', target_version='5.0')
     assert any('Offscreen part requires SDK 5.3' in reason for reason in check['blockers'])
+    if extended:
+        assert any(row['object_guid'] == part and row['feature'] == 'offscreen' for row in check['compatibility'])
+        await model('set_blend_mode', object_guid=paint, blend_mode='SCREEN')
+        check = await model('preflight_runtime_export', target_version='5.0')
+        assert any(row['object_guid'] == paint and row['value'] == 'SCREEN' for row in check['compatibility'])
+        await model('undo')
+        await model('edit_part_rendering', part_guid=part, patch={'offscreen': False, 'mask_guids': []})
+        for mode in ('ADD', 'MULTIPLY'):
+            await model('set_blend_mode', object_guid=paint, blend_mode=mode)
+            assert (await model('preflight_runtime_export', target_version='5.0'))['ready']
+        legacy_export = await model('export_runtime_model', directory='expanded-sdk50', name='expanded',
+                                    target_version='5.0')
+        assert legacy_export['sdk_version'] == '5.0' and legacy_export['moc_version'] == 5
+        assert (work/'expanded-sdk50'/'expanded.moc3').read_bytes()[:5] == b'MOC3\x05'
+        for _ in range(3):
+            await model('undo')
 
     await model('import_physics3', path='probe.physics3.json')
     assert (await model('export_physics3', path='expanded.physics3.json'))['source_group_count'] == 1
@@ -199,7 +231,9 @@ async def check_expansion(invoke, work, editor, pid, probe, high_resolution):
     await anim('undo')
     entries = [{'track_guid': track, 'parameter_id': param, 'keys': [{'frame': frame, 'value': 8}]}
                for param,frame in [('ParamAngleX',12),('ParamAngleY',15),('ParamAngleZ',18)]]
-    await anim('batch_edit_timeline', edits=entries)
+    receipt = await anim('batch_edit_timeline', edits=entries, **({'compact': True} if extended else {}))
+    if extended:
+        assert len(receipt['curves']) == 3 and all(row['removed_frames'] == [] for row in receipt['curves'])
     await anim('undo')
     assert not (await anim('get_timeline_keys', track_guid=track, parameter_id='ParamAngleX'))['keys']
     await anim('redo')
@@ -253,6 +287,41 @@ async def check_expansion(invoke, work, editor, pid, probe, high_resolution):
     assert preflight['ready'], preflight
     ticket = await model('export_runtime_package', directory='expanded-sdk', request_id='sdk', name='expanded', **attachments)
     package = await finish_job(ticket)
+    if extended:
+        assert package['moc_version'] == 6
+        await model('edit_part_rendering', part_guid=part, patch={'offscreen': False, 'mask_guids': []})
+        legacy_package = await finish_job(await model('export_runtime_package', directory='expanded-package50',
+            request_id='package50', name='expanded', target_version='5.0', **attachments))
+        legacy_model = Path(legacy_package['model3'])
+        refs = json.loads(legacy_model.read_text(encoding='utf8'))['FileReferences']
+        assert legacy_package['moc_version'] == 5 and refs['Motions'] and refs['Expressions'] and refs['Physics']
+        assert (legacy_model.parent / refs['Moc']).read_bytes()[:5] == b'MOC3\x05'
+        await model('undo')
+        assert (await model('save_as_new', path='restored-53.cmo3'))['saved']
+
+        options = dict(poses=[{'name': 'neutral', 'parameters': {}}])
+        await model('render_pose_set', directory='invalid-crop', request_id='invalid-crop',
+                    crop=[0, 0, 2**31, 16], reject='less than or equal', **options)
+        task = await model('render_pose_set', directory='empty-crop', request_id='empty-crop',
+                           crop=[0, 0, 0, 16], **options)
+        await finish_job(task, error='outside the canvas or empty')
+        assert not (work/'invalid-crop').exists() and not (work/'empty-crop').exists()
+        baseline = await finish_job(await model('render_pose_set', directory='crop-baseline',
+            request_id='crop-baseline', crop=[0, 0, 128, 128], **options))
+        path = Path(baseline['manifest'])
+        # Keep the same image size while changing its content.
+        Image.new('RGBA', (128, 128), (15, 22, 33, 255)).save(path.with_name('neutral.png'))
+        task = await model('render_pose_set', directory='crop-bad', request_id='crop-bad',
+                           crop=[0, 0, 128, 128], baseline_manifest=baseline['manifest'], **options)
+        await finish_job(task, error='Baseline SHA-256 differs for pose neutral')
+        assert not (work/'crop-bad').exists()
+        manifest = json.loads(path.read_text(encoding='utf8'))
+        del manifest['frames'][0]['sha256']
+        path.write_text(json.dumps(manifest), encoding='utf8')
+        comparison = await finish_job(await model('render_pose_set', directory='crop-legacy',
+            request_id='crop-legacy', crop=[0, 0, 128, 128], baseline_manifest=baseline['manifest'], **options))
+        row = json.loads(Path(comparison['manifest']).read_text(encoding='utf8'))['frames'][0]
+        assert row['baseline_sha256_verified'] is False and row['difference']['changed_pixels'] > 0
     if high_resolution:
         import psutil
         for width,height in [(3840,2160),(7680,4320)]:
@@ -270,20 +339,22 @@ async def check_expansion(invoke, work, editor, pid, probe, high_resolution):
                 Image.new('RGBA', (16, 16)).save(bad_directory / 'neutral.png')
                 malformed = await model('render_pose_set', directory='bad-diff-output', request_id='bad-diff',
                                         baseline_manifest=str(bad_directory / 'manifest.json'), **size)
-                await finish_job(malformed, error='Baseline image dimensions differ')
+                await finish_job(malformed, error='Baseline SHA-256 differs' if extended else 'Baseline image dimensions differ')
                 assert not (work / 'bad-diff-output').exists()
             ticket = await model('render_pose_set', directory=f'diff-{width}', request_id=f'diff-{width}',
                                  baseline_manifest=baseline['manifest'], **size)
             comparison = await finish_job(ticket)
             manifest = json.loads(Path(comparison['manifest']).read_text(encoding='utf8'))
             assert manifest['frames'][0]['difference']['changed_pixels'] == 0
+            if extended:
+                assert manifest['frames'][0]['baseline_sha256_verified'] is True
             peak = psutil.Process(pid).memory_info().peak_wset // (1024**2)
             print(f'RENDER_{width}x{height} seconds={time.monotonic()-start:.3f} status={status_time:.3f} peak_working_set_mib={peak}', flush=True)
     await model('close_saved')
     assert not (await invoke('status'))['documents']
     print('EXPANSION_MCP_STDIO_OK', flush=True)
     await check_v040(invoke, work)
-    await check_legacy_gaps(invoke, work)
+    await check_legacy_gaps(invoke, work, extended)
     if probe:
         await sdk_check(editor, work, Path(package['model3']), work/'offset.motion3.json')
 
@@ -443,7 +514,7 @@ async def check_v040(invoke, work):
     print('V040_NATIVE_AND_STDIO_CHECKS_OK', flush=True)
 
 
-async def check_legacy_gaps(invoke, work):
+async def check_legacy_gaps(invoke, work, extended):
     from PIL import ImageDraw
     image = Image.new('RGBA', (96, 96))
     ImageDraw.Draw(image).ellipse((9, 12, 84, 86), fill=(250, 40, 50, 255))
@@ -472,7 +543,15 @@ async def check_legacy_gaps(invoke, work):
     png = await edit('export_mesh_texture', object_guid=first, path='mesh-audit-copy.png')
     assert png['width'] == 96
     await edit('replace_mesh_texture', object_guid=first, path='mesh-audit-copy.png')
-    await edit('replace_mesh_texture_resized', object_guid=second, path='mesh-audit-large.png', origin_offset=[-32, -32])
+    if extended:
+        before = await edit('document')
+        original_mesh = await edit('object', object_guid=second)
+        await edit('replace_mesh_texture_resized', object_guid=second, path='mesh-audit-large.png',
+                   origin_offset=[-(2**31)-1, -32], reject='greater than or equal')
+        assert (await edit('document'))['revision'] == before['revision']
+        assert await edit('object', object_guid=second) == original_mesh
+    replaced = await edit('replace_mesh_texture_resized', object_guid=second, path='mesh-audit-large.png', origin_offset=[-32, -32])
+    assert replaced['origin_offset'] == [-32, -32]
 
     parameter = await edit('create_parameter', id='ParamAudit', name='Audit')
     await edit('update_parameter', parameter_id=parameter['id'], patch={'name': 'Audit Rename'})

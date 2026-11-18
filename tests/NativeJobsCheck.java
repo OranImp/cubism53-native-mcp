@@ -50,6 +50,29 @@ public final class NativeJobsCheck {
         }
     }
 
+    private static void checkCompactTrace() throws Exception {
+        try (var spool = new NativeBridgeTrace.Spool()) {
+            spool.append(NativeBridge.map("frame", 0));
+            var trace = spool.finish();
+            var request = NativeBridge.map("request_id", "compact-trace");
+            var ticket = (Map<?,?>) NativeBridgeJobs.submit("simulate_physics", request,
+                () -> new NativeBridgeJobs.TraceResult(Map.of("native_solver", "test"), trace));
+            SwingUtilities.invokeAndWait(() -> {});
+            var paged = (Map<?,?>) NativeBridgeJobs.status(NativeBridge.map("job_id", ticket.get("job_id"), "frame_limit", 1));
+            if (!List.of(Map.of("frame", 0L)).equals(((Map<?,?>) paged.get("result")).get("frames")))
+                throw new AssertionError("Original trace is unavailable");
+            // A retired trace rejects leases, including accidental full reads.
+            trace.close();
+            var compact = (Map<?,?>) NativeBridgeJobs.status(NativeBridge.map("job_id", ticket.get("job_id"), "compact", true));
+            if (!Map.of("frame_count", 1, "native_solver", "test").equals(compact.get("result")))
+                throw new AssertionError("Compact result should contain only metadata");
+            request.put("compact", true);
+            var replay = NativeBridgeJobs.submit("simulate_physics", request,
+                () -> { throw new AssertionError("A compact replay created a second job"); });
+            if (!compact.equals(replay)) throw new AssertionError("Replayed job has different compact metadata");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         var waiting = new CountDownLatch(1);
         var release = new CountDownLatch(1);
@@ -121,6 +144,7 @@ public final class NativeJobsCheck {
             }
         }
         checkTraceAndTraversal();
+        checkCompactTrace();
         System.out.println("Native job capacity, replay, polling, indexed trace, ordered traversal, expiry and render admission verified");
     }
 }

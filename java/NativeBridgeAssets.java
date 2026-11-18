@@ -241,6 +241,11 @@ final class NativeBridgeAssets {
 
     record PngInput(Path path, BufferedImage pixels) {}
 
+    static InputStream pngStream(Path path) throws IOException {
+        if (Files.size(path) > PNG_LIMIT) throw new IllegalArgumentException("PNG exceeds the input byte limit");
+        return new LimitedInput(Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS), PNG_LIMIT);
+    }
+
     static PngInput readPng(Path workspace, Object value) throws IOException {
         var path = input(workspace, value, ".png");
         return new PngInput(path, readPng(path));
@@ -319,8 +324,8 @@ final class NativeBridgeAssets {
         var pixels = png.pixels;
         var offsets = (List<?>) request.get("origin_offset");
         if (offsets.size() != 2) throw new IllegalArgumentException("Origin offset requires [x,y]");
-        var dx = ((Number) offsets.get(0)).intValue();
-        var dy = ((Number) offsets.get(1)).intValue();
+        int dx = integer(offsets.get(0), "origin_offset x");
+        int dy = integer(offsets.get(1), "origin_offset y");
         var manager = source.getTextureManager();
         var placement = (Map<?,?>) request.get("atlas_placement");
         if (!manager.getTextureAtlases().isEmpty() && placement == null)
@@ -378,7 +383,7 @@ final class NativeBridgeAssets {
         finishEdit(doc, undo);
         return map("object_guid", mesh.getGuid().getUuidString(), "old_material_guid", oldGuid.getUuidString(),
             "material_guid", newGuid.getUuidString(), "width", pixels.getWidth(), "height", pixels.getHeight(),
-            "origin_offset", offsets);
+            "origin_offset", List.of(dx, dy));
     }
 
     private static void refreshResized(CModelSource source, CArtMeshSource mesh, float[] uvs) {
@@ -531,9 +536,39 @@ final class NativeBridgeAssets {
         }
     }
 
-    // Retain only the last set of detached layer descriptors. Read the file
-    // again and recompute the plan against the current model on every request.
-    private static volatile PsdPreview lastPreview;
+    private static final long PSD_PREVIEW_BUDGET = 4L * MIB;
+    private record CachedPsd(PsdPreview preview, long size) {}
+    private static final LinkedHashMap<String,CachedPsd> psdPreviews = new LinkedHashMap<>(8, .75f, true);
+    private static long psdPreviewBytes;
+
+    private static PsdPreview cachedPsd(byte[] hash) {
+        synchronized (psdPreviews) {
+            var cached = psdPreviews.get(HexFormat.of().formatHex(hash));
+            return cached == null ? null : cached.preview;
+        }
+    }
+
+    private static void cachePsd(PsdPreview preview) {
+        // Count strings conservatively together with descriptor, list and reference overhead.
+        long size = 128;
+        for (var layer : preview.layers) {
+            size += 128 + 2L * layer.key.length();
+            if (layer.id != null) size += 48 + 2L * layer.id.length();
+            for (var name : layer.path) size += 56 + 2L * name.length();
+            if (size > PSD_PREVIEW_BUDGET) return;
+        }
+        synchronized (psdPreviews) {
+            String key = HexFormat.of().formatHex(preview.hash);
+            if (psdPreviews.containsKey(key)) return;
+            psdPreviews.put(key, new CachedPsd(preview, size));
+            psdPreviewBytes += size;
+            while (psdPreviews.size() > 4 || psdPreviewBytes > PSD_PREVIEW_BUDGET) {
+                var entries = psdPreviews.values().iterator();
+                psdPreviewBytes -= entries.next().size;
+                entries.remove();
+            }
+        }
+    }
 
     private record PsdSnapshot(Path path, Path copy, byte[] hash, long modified) implements AutoCloseable {
         CLayeredImage readImage() throws IOException {
@@ -587,19 +622,23 @@ final class NativeBridgeAssets {
 
     static PsdPreview previewPsd(Path workspace, Object value) throws Exception {
         Path path = input(workspace, value, ".psd");
-        var cached = lastPreview;
-        if (cached != null) {
+        boolean hasPreviews;
+        synchronized (psdPreviews) { hasPreviews = !psdPreviews.isEmpty(); }
+        if (hasPreviews) {
             var digest = MessageDigest.getInstance("SHA-256");
             try (var stream = new DigestInputStream(psdStream(path), digest)) {
                 stream.transferTo(OutputStream.nullOutputStream());
             }
-            if (Arrays.equals(cached.hash, digest.digest())) return cached;
+            var cached = cachedPsd(digest.digest());
+            if (cached != null) return cached;
         }
         try (var snapshot = copyPsd(path)) {
+            var cached = cachedPsd(snapshot.hash);
+            if (cached != null) return cached;
             var image = snapshot.readImage();
             try {
                 var preview = new PsdPreview(snapshot.hash, image);
-                lastPreview = preview;
+                cachePsd(preview);
                 return preview;
             } finally {
                 image.dispose();
@@ -862,34 +901,55 @@ final class NativeBridgeAssets {
             "source_group_count", export.sourceGroupCount, "bytes", Files.size(path));
     }
 
-    record RuntimeExport(String name, String sdk, List<String> artPathWarnings, RuntimeAssets assets, List<?> files) {}
+    enum RuntimeFormat {
+        SDK_50("5.0", CModelExportSettingDialogData.FormatVersion.VERSION_50),
+        SDK_53("5.3", CModelExportSettingDialogData.FormatVersion.VERSION_53);
 
-    record RuntimeCheck(String name, String sdk, String revision, Set<String> parameters, Set<String> parts,
-                        List<String> blockers, List<String> warnings) {}
+        final String version;
+        final int mocVersion;
+        final CModelExportSettingDialogData.FormatVersion nativeFormat;
+
+        RuntimeFormat(String version, CModelExportSettingDialogData.FormatVersion nativeFormat) {
+            this.version = version;
+            this.mocVersion = nativeFormat.a().a();
+            this.nativeFormat = nativeFormat;
+        }
+
+        static RuntimeFormat from(Map<String,Object> request) {
+            Object target = request.getOrDefault("target_version", "5.3");
+            for (var format : values()) if (format.version.equals(target)) return format;
+            throw new IllegalArgumentException("Unsupported SDK target: " + target);
+        }
+    }
+
+    record RuntimeExport(String name, RuntimeFormat format, List<String> artPathWarnings, RuntimeAssets assets, List<?> files) {}
+
+    record RuntimeCheck(String name, RuntimeFormat format, String revision, Set<String> parameters, Set<String> parts,
+                        List<String> blockers, List<String> warnings, List<Map<String,Object>> compatibility) {}
 
     static RuntimeCheck runtimeCheck(CModelingDocument doc, Map<String,Object> request, boolean preflight) {
         checkRevision(doc, request);
         String name = request.get("name") == null ? doc.getModelSource().getName() : nonblank(request.get("name"), "name");
         if (!preflight) requireBasename(name);
         var source = doc.getModelSource();
-        String sdk = targetVersion(request);
-        var blockers = runtimeBlockers(source, sdk);
-        var artPathWarnings = omittedArtPaths(source);
+        var format = RuntimeFormat.from(request);
+        var compatibility = new ArrayList<Map<String,Object>>();
+        var blockers = runtimeBlockers(source, format, compatibility);
+        var artPathWarnings = omittedArtPaths(source, compatibility);
         if (preflight || "export_runtime_package".equals(request.get("operation"))) blockers.addAll(artPathWarnings);
         if (!preflight && !blockers.isEmpty()) throw new IllegalArgumentException("Runtime preflight failed: " + blockers);
         var parts = new HashSet<String>();
         for (var part : source.getAllParts()) parts.add(part.getId().toString());
-        return new RuntimeCheck(name, sdk, revision(doc), parameterIds(source), Set.copyOf(parts),
-            List.copyOf(blockers), List.copyOf(artPathWarnings));
+        return new RuntimeCheck(name, format, revision(doc), parameterIds(source), Set.copyOf(parts),
+            List.copyOf(blockers), List.copyOf(artPathWarnings), List.copyOf(compatibility));
     }
 
     static RuntimeExport prepareRuntime(CModelingDocument doc, RuntimeCheck check, RuntimeAssets assets) throws Exception {
         if (!check.revision.equals(revision(doc))) throw new IllegalArgumentException("Document revision changed; inspect the document before retrying");
         var source = doc.getModelSource();
         String name = check.name;
-        String sdk = check.sdk;
         var options = new CModelExportSettingDialogData();
-        options.setVersion("5.3".equals(sdk) ? CModelExportSettingDialogData.FormatVersion.VERSION_53 : CModelExportSettingDialogData.FormatVersion.VERSION_50);
+        options.setVersion(check.format.nativeFormat);
         var exporter = new com.live2d.cubism.doc.model.exporter.w();
         exporter.a(options.toMocSetting());
         var context = new com.live2d.core.a();
@@ -913,7 +973,7 @@ final class NativeBridgeAssets {
             packageFiles.setAccessible(true);
             var files = (List<?>) packageFiles.invoke(companion, name, source, result, options.getVersion().b(),
                 options.getExportTextureScale(), assets.physics == null, true, false, true, true, false, true, standard);
-            return new RuntimeExport(name, sdk, check.warnings, assets, List.copyOf(files));
+            return new RuntimeExport(name, check.format, check.warnings, assets, List.copyOf(files));
         } finally { exportSource.dispose(); }
     }
 
@@ -963,6 +1023,9 @@ final class NativeBridgeAssets {
             try (var stream = Files.newInputStream(packagePath(staging, moc), LinkOption.NOFOLLOW_LINKS)) {
                 if (!Arrays.equals(stream.readNBytes(4), new byte[]{'M', 'O', 'C', '3'}))
                     throw new IOException("Native export has an invalid MOC3 header");
+                int version = stream.read();
+                if (version != export.format.mocVersion)
+                    throw new IOException("Native MOC version " + version + " differs from requested SDK format " + export.format.version);
             }
             try (var paths = Files.walk(staging)) {
                 for (var file : paths.filter(Files::isRegularFile).sorted().toList())
@@ -973,22 +1036,18 @@ final class NativeBridgeAssets {
             publishDirectory(staging, destination);
         } finally { removeStaging(staging); }
         var resultInfo = map("directory", destination.toString(), "model3", destination.resolve(name + ".model3.json").toString(),
-            "files", manifest, "sdk_version", export.sdk);
+            "files", manifest, "sdk_version", export.format.version, "moc_version", export.format.mocVersion);
         if (!export.artPathWarnings.isEmpty()) resultInfo.put("warnings", export.artPathWarnings);
         return resultInfo;
-    }
-
-    private static String targetVersion(Map<String,Object> request) {
-        String sdk = (String) request.getOrDefault("target_version", "5.3");
-        if (!Set.of("5.0", "5.3").contains(sdk)) throw new IllegalArgumentException("Unsupported SDK target");
-        return sdk;
     }
 
     static Object preflightRuntime(RuntimeCheck check, RuntimeAssets assets, List<Map<String,Object>> diagnostics) {
         var blockers = new ArrayList<>(check.blockers);
         for (var diagnostic : diagnostics) blockers.add((String) diagnostic.get("message"));
-        return map("sdk_version", check.sdk, "ready", blockers.isEmpty(), "blockers", blockers,
+        var result = map("sdk_version", check.format.version, "ready", blockers.isEmpty(), "blockers", blockers,
             "attachments", List.copyOf(assets.files.keySet()), "diagnostics", diagnostics);
+        if (!check.compatibility.isEmpty()) result.put("compatibility", check.compatibility);
+        return result;
     }
 
     static Set<String> parameterIds(CModelSource source) {
@@ -1019,7 +1078,7 @@ final class NativeBridgeAssets {
         return number.doubleValue();
     }
 
-    private static List<String> omittedArtPaths(CModelSource source) {
+    private static List<String> omittedArtPaths(CModelSource source, List<Map<String,Object>> compatibility) {
         var paths = source.getAllArtPaths();
         if (paths.isEmpty()) return List.of();
         var masks = new HashSet<com.live2d.type.CDrawableGuid>();
@@ -1031,11 +1090,15 @@ final class NativeBridgeAssets {
         }
         // The pinned SDK exporter removes ArtPath sources before writing the MOC.
         return paths.stream().filter(path -> path.isVisibleInHierarchy() || masks.contains(path.getGuid()))
-            .map(path -> "Cubism SDK export omits ArtPath " + path.getId() + " (" + path.getLocalName() + ")")
-            .toList();
+            .map(path -> {
+                String message = "Cubism SDK export omits ArtPath " + path.getId() + " (" + path.getLocalName() + ")";
+                compatibility.add(map("object_guid", path.getGuid().getUuidString(), "feature", "art_path", "message", message));
+                return message;
+            }).toList();
     }
 
-    private static List<String> runtimeBlockers(CModelSource source, String sdk) {
+    private static List<String> runtimeBlockers(CModelSource source, RuntimeFormat format,
+                                                List<Map<String,Object>> compatibility) {
         var blockers = new ArrayList<String>();
         var atlases = source.getTextureManager().getTextureAtlases();
         if (atlases.isEmpty()) blockers.add("Create and populate a texture atlas before exporting");
@@ -1052,17 +1115,41 @@ final class NativeBridgeAssets {
         for (var drawable : source.getDrawableSourceSet().getSources()) drawableIds.add(drawable.getGuid());
         for (var drawable : source.getDrawableSourceSet().getSources()) {
             for (var mask : NativeBridgeModel.masks(drawable)) {
-                if (!drawableIds.contains(mask)) blockers.add("Missing clipping reference on " + drawable.getId() + ": " + mask.getUuidString());
+                if (!drawableIds.contains(mask)) {
+                    String message = "Missing clipping reference on " + drawable.getId() + ": " + mask.getUuidString();
+                    blockers.add(message);
+                    compatibility.add(map("object_guid", drawable.getGuid().getUuidString(), "feature", "clipping",
+                        "mask_guid", mask.getUuidString(), "message", message));
+                }
             }
         }
         for (var part : source.getAllParts()) {
-            if ("5.0".equals(sdk) && part.getUseOffscreen())
-                blockers.add("Offscreen part requires SDK 5.3: " + part.getId());
+            if (format == RuntimeFormat.SDK_50 && part.getUseOffscreen()) {
+                String message = "Offscreen part requires SDK 5.3: " + part.getId();
+                blockers.add(message);
+                compatibility.add(map("object_guid", part.getGuid().getUuidString(), "feature", "offscreen",
+                    "required_format", "5.3", "message", message));
+            }
             for (var mask : NativeBridgeModel.masks(part)) {
-                if (!drawableIds.contains(mask)) blockers.add("Missing clipping reference on part " + part.getId());
+                if (!drawableIds.contains(mask)) {
+                    String message = "Missing clipping reference on part " + part.getId();
+                    blockers.add(message);
+                    compatibility.add(map("object_guid", part.getGuid().getUuidString(), "feature", "clipping",
+                        "mask_guid", mask.getUuidString(), "message", message));
+                }
             }
         }
         for (var mesh : source.getAllArtMeshes()) {
+            var blendMode = mesh.getColorComposition();
+            if (format == RuntimeFormat.SDK_50 && switch (blendMode) {
+                case NORMAL, ADD, MULTIPLY -> false;
+                default -> true;
+            }) {
+                String message = "ArtMesh blend mode " + blendMode.name() + " requires SDK 5.3: " + mesh.getId();
+                blockers.add(message);
+                compatibility.add(map("object_guid", mesh.getGuid().getUuidString(), "feature", "blend_mode",
+                    "value", blendMode.name(), "required_format", "5.3", "message", message));
+            }
             var material = mesh.getTextureInputExtension().getModelImageInput();
             if (material == null ? mesh.getTextureInputExtension().getTextureInputs().stream()
                     .noneMatch(input -> input instanceof CTextureInput_TextureAtlasRegion region && pageIds.contains(region.getTextureAtlasGuid()))
@@ -1120,17 +1207,14 @@ final class NativeBridgeAssets {
         var expressions = new ArrayList<Object>();
         var names = new HashSet<String>();
         var fileNames = new TreeMap<String,String>(String.CASE_INSENSITIVE_ORDER);
-        var snapshots = new AttachmentSnapshots();
-        var parameters = check.parameters;
-        var parts = check.parts;
+        var snapshots = new AttachmentSnapshots(check.parameters, check.parts);
         for (var value : (List<?>) request.getOrDefault("motions", List.of())) {
             var row = (Map<?,?>) value;
             try {
                 String group = nonblank(row.get("group"), "motion group");
                 var path = input(workspace, row.get("path"), ".motion3.json");
-                var asset = snapshots.read(path);
-                new NativeBridgeSdk(path, parameters, parts).motion(asset.data);
-                String file = addAttachment(files, fileNames, "motions", path, asset.bytes);
+                var bytes = snapshots.read(path, AttachmentType.MOTION);
+                String file = addAttachment(files, fileNames, "motions", path, bytes);
                 motions.computeIfAbsent(group, ignored -> new ArrayList<>()).add(map("File", file));
             } catch (IOException | IllegalArgumentException error) {
                 diagnostics.add(attachmentError(row.get("path"), error));
@@ -1142,9 +1226,8 @@ final class NativeBridgeAssets {
                 String name = nonblank(row.get("name"), "expression name");
                 if (!names.add(name.toLowerCase(Locale.ROOT))) throw new IllegalArgumentException("Duplicate expression name: " + name);
                 var path = input(workspace, row.get("path"), ".exp3.json");
-                var asset = snapshots.read(path);
-                new NativeBridgeSdk(path, parameters, parts).expression(asset.data);
-                expressions.add(map("Name", name, "File", addAttachment(files, fileNames, "expressions", path, asset.bytes)));
+                var bytes = snapshots.read(path, AttachmentType.EXPRESSION);
+                expressions.add(map("Name", name, "File", addAttachment(files, fileNames, "expressions", path, bytes)));
             } catch (IOException | IllegalArgumentException error) {
                 diagnostics.add(attachmentError(row.get("path"), error));
             }
@@ -1153,9 +1236,8 @@ final class NativeBridgeAssets {
         if (request.get("physics_path") != null) {
             try {
                 var path = input(workspace, request.get("physics_path"), ".physics3.json");
-                var asset = snapshots.read(path);
-                new NativeBridgeSdk(path, parameters, parts).physics(asset.data);
-                physics = addAttachment(files, fileNames, "physics", path, asset.bytes);
+                var bytes = snapshots.read(path, AttachmentType.PHYSICS);
+                physics = addAttachment(files, fileNames, "physics", path, bytes);
             } catch (IOException | IllegalArgumentException error) {
                 diagnostics.add(attachmentError(request.get("physics_path"), error));
             }
@@ -1168,17 +1250,48 @@ final class NativeBridgeAssets {
         return map("file", file, "field", "$", "message", error.getMessage());
     }
 
-    private record Attachment(byte[] bytes, Map<?,?> data) {}
+    private enum AttachmentType { MOTION, EXPRESSION, PHYSICS }
+
+    private record AttachmentKey(Path path, AttachmentType type) {}
 
     private static final class AttachmentSnapshots {
         private int remaining = ATTACHMENT_LIMIT;
-        private final Map<Path,Attachment> snapshots = new HashMap<>();
+        private final Set<String> parameters;
+        private final Set<String> parts;
+        private final Map<AttachmentKey,byte[]> validated = new HashMap<>();
+        private final Map<AttachmentKey,Exception> invalid = new HashMap<>();
 
-        Attachment read(Path path) throws IOException {
-            var cached = snapshots.get(path);
+        AttachmentSnapshots(Set<String> parameters, Set<String> parts) {
+            this.parameters = parameters;
+            this.parts = parts;
+        }
+
+        byte[] read(Path path, AttachmentType type) throws IOException {
+            var key = new AttachmentKey(path, type);
+            var cached = validated.get(key);
             if (cached != null) return cached;
-            byte[] bytes = readJsonBytes(path, Math.min(JSON_LIMIT, remaining));
-            remaining -= bytes.length;
+            var failure = invalid.get(key);
+            if (failure instanceof IOException error) throw error;
+            if (failure instanceof IllegalArgumentException error) throw error;
+            try {
+                byte[] bytes = readJsonBytes(path, Math.min(JSON_LIMIT, remaining));
+                remaining -= bytes.length;
+                var data = parse(path, bytes);
+                var sdk = new NativeBridgeSdk(path, parameters, parts);
+                switch (type) {
+                    case MOTION -> sdk.motion(data);
+                    case EXPRESSION -> sdk.expression(data);
+                    case PHYSICS -> sdk.physics(data);
+                }
+                validated.put(key, bytes);
+                return bytes;
+            } catch (IOException | IllegalArgumentException error) {
+                invalid.put(key, error);
+                throw error;
+            }
+        }
+
+        private static Map<?,?> parse(Path path, byte[] bytes) throws IOException {
             Object parsed;
             try {
                 parsed = new JSONParser().parse(decodeJsonText(bytes), new ContainerFactory() {
@@ -1199,9 +1312,7 @@ final class NativeBridgeAssets {
             }
             if (!(parsed instanceof Map<?,?> data))
                 throw new NativeBridgeSdk.InvalidAttachment(path, "$", "Invalid JSON attachment");
-            var attachment = new Attachment(bytes, data);
-            snapshots.put(path, attachment);
-            return attachment;
+            return data;
         }
     }
 

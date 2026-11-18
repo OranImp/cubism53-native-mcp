@@ -156,7 +156,6 @@ final class NativeBridgePhysics {
         return new GVector2(coordinates[0], coordinates[1]);
     }
 
-    private record Driver(CParameterGuid guid, float value) {}
     private record Range(CParameterGuid guid, float min, float max) {}
     private record OutputRange(String group, String parameter, int groupIndex, int outputIndex) {}
 
@@ -211,22 +210,15 @@ final class NativeBridgePhysics {
         return new Simulation(settings, pose, requestedFrames, parameters, outputs, ranges, warmup, delta, "summary".equals(request.get("result_mode")));
     }
 
-    private static List<List<Driver>> resolveFrames(Simulation simulation) {
-        var frames = new ArrayList<List<Driver>>(simulation.frames.size());
-        var parameters = simulation.parameters;
-        for (Object frame : simulation.frames) {
-            var drivers = new ArrayList<Driver>();
-            for (var entry : ((Map<?,?>) frame).entrySet()) {
-                var parameter = parameters.get(entry.getKey());
-                if (parameter == null) throw new IllegalArgumentException("Parameter not found: " + entry.getKey());
-                float value = finite(entry.getValue(), "parameter " + entry.getKey());
-                if (value < parameter.min || value > parameter.max)
-                    throw new IllegalArgumentException("Parameter outside defined range: " + entry.getKey());
-                drivers.add(new Driver(parameter.guid, value));
-            }
-            frames.add(drivers);
+    private static void applyDrivers(Simulation simulation, Object frame) {
+        for (var entry : ((Map<?,?>) frame).entrySet()) {
+            var parameter = simulation.parameters.get(entry.getKey());
+            if (parameter == null) throw new IllegalArgumentException("Parameter not found: " + entry.getKey());
+            float value = finite(entry.getValue(), "parameter " + entry.getKey());
+            if (value < parameter.min || value > parameter.max)
+                throw new IllegalArgumentException("Parameter outside defined range: " + entry.getKey());
+            simulation.pose.setValue(parameter.guid, value);
         }
-        return frames;
     }
 
     static boolean spill(Simulation simulation) {
@@ -234,7 +226,6 @@ final class NativeBridgePhysics {
     }
 
     static Map<String,Object> solve(Simulation simulation, long deadline, NativeBridgeTrace.Spool spool) throws java.io.IOException {
-        var drivers = resolveFrames(simulation);
         var settings = simulation.settings;
         var pose = simulation.pose;
         var solver = new com.live2d.cubism.doc.gameData.physics.b();
@@ -251,7 +242,7 @@ final class NativeBridgePhysics {
             if (deadline != 0 && deadline - System.nanoTime() <= 0)
                 throw new IllegalStateException("Physics simulation timed out; retry with execution=job");
             pose.setDefaultValues();
-            if (frame >= 0) for (var driver : drivers.get(frame)) pose.setValue(driver.guid, driver.value);
+            if (frame >= 0) applyDrivers(simulation, simulation.frames.get(frame));
             for (var group : groups) if (group.getEnable())
                 solver.a(group, pose, settings.getGravity(), settings.getWind(), simulation.delta,
                     ignored -> kotlin.Unit.INSTANCE, false, null, null, null);

@@ -101,27 +101,28 @@ final class NativeBridgeRendering {
         }
     }
 
-    private static RenderPlan prepare(CModelingDocument doc, Map<String,Object> request) throws Exception {
-        var source = doc.getModelSource();
+    private record Bounds(int width, int height, int x, int y, int w, int h) {}
+
+    private static Bounds bounds(CModelSource source, Map<String,Object> request) {
         int canvasWidth = source.getCanvas().getPixelWidth();
         int canvasHeight = source.getCanvas().getPixelHeight();
         int width = integer(request, "width", canvasWidth);
         int height = integer(request, "height", canvasHeight);
         if (width < 1 || height < 1 || width > 8192 || height > 8192)
             throw new IllegalArgumentException("Image size out of range");
-        var crop = (List<?>) request.get("crop");
-        int x = 0, y = 0, w = width, h = height;
-        if (crop != null) {
-            if (width != canvasWidth || height != canvasHeight || crop.size() != 4)
-                throw new IllegalArgumentException("A crop requires the native canvas size and [x0,y0,x1,y1]");
-            x = ((Number) crop.get(0)).intValue();
-            y = ((Number) crop.get(1)).intValue();
-            int right = ((Number) crop.get(2)).intValue(), bottom = ((Number) crop.get(3)).intValue();
-            if (x < 0 || y < 0 || right > width || bottom > height || right <= x || bottom <= y)
-                throw new IllegalArgumentException("Crop is outside the canvas or empty");
-            w = right - x;
-            h = bottom - y;
-        }
+        if (request.get("crop") == null) return new Bounds(width, height, 0, 0, width, height);
+        if (!(request.get("crop") instanceof List<?> crop) || crop.size() != 4
+                || width != canvasWidth || height != canvasHeight)
+            throw new IllegalArgumentException("A crop requires the native canvas size and [x0,y0,x1,y1]");
+        int x = integer(crop.get(0), "crop x0"), y = integer(crop.get(1), "crop y0");
+        int right = integer(crop.get(2), "crop x1"), bottom = integer(crop.get(3), "crop y1");
+        if (x < 0 || y < 0 || right > width || bottom > height || right <= x || bottom <= y)
+            throw new IllegalArgumentException("Crop is outside the canvas or empty");
+        return new Bounds(width, height, x, y, right - x, bottom - y);
+    }
+
+    private static RenderPlan prepare(CModelingDocument doc, Map<String,Object> request, Bounds bounds) throws Exception {
+        var source = doc.getModelSource();
         String base = (String) request.getOrDefault("base_pose", "default");
         var frames = new ArrayList<Frame>();
         var names = new HashSet<String>();
@@ -142,8 +143,8 @@ final class NativeBridgeRendering {
         var snapshot = context.a(() -> source.deepCopy(context));
         try {
             snapshot.setup();
-            var renderer = new NativeRenderSession(doc.getDocumentUID(), snapshot, width, height, frames.get(0).pose);
-            return new RenderPlan(snapshot, renderer, width, height, x, y, w, h, base, frames);
+            var renderer = new NativeRenderSession(doc.getDocumentUID(), snapshot, bounds.width, bounds.height, frames.get(0).pose);
+            return new RenderPlan(snapshot, renderer, bounds.width, bounds.height, bounds.x, bounds.y, bounds.w, bounds.h, base, frames);
         } catch (Exception | Error error) {
             snapshot.dispose();
             throw error;
@@ -152,23 +153,18 @@ final class NativeBridgeRendering {
 
     static Object renderSet(Callable<CModelingDocument> document, Path workspace, Map<String,Object> request) throws Exception {
         var output = NativeBridgeAssets.output(workspace, request.get("directory"), "");
-        long[] dimensions = onEditorThread(() -> {
+        var reservation = onEditorThread(() -> {
             var source = document.call().getModelSource();
-            var canvas = source.getCanvas();
-            return new long[]{integer(request, "width", canvas.getPixelWidth()),
-                integer(request, "height", canvas.getPixelHeight()), snapshotBytes(source, request)};
+            return new RenderReservation(bounds(source, request), snapshotBytes(source, request));
         }, 0);
-        int[] size = {(int) dimensions[0], (int) dimensions[1]};
-        long difference = request.get("baseline_manifest") == null ? 0 : (long) size[0] * size[1];
-        if (difference > 0 && request.get("crop") instanceof List<?> crop && crop.size() == 4) {
-            long width = ((Number) crop.get(2)).intValue() - (long) ((Number) crop.get(0)).intValue();
-            long height = ((Number) crop.get(3)).intValue() - (long) ((Number) crop.get(1)).intValue();
-            if (width > 0 && width <= size[0] && height > 0 && height <= size[1]) difference = width * height;
-        }
-        try (var permit = reserve(size[0], size[1], difference, true, dimensions[2])) {
-            return renderReserved(document, workspace, output, request, size, permit, dimensions[2]);
+        var bounds = reservation.bounds;
+        long difference = request.get("baseline_manifest") == null ? 0 : (long) bounds.w * bounds.h;
+        try (var permit = reserve(bounds.width, bounds.height, difference, true, reservation.snapshotBytes)) {
+            return renderReserved(document, workspace, output, request, reservation, permit);
         }
     }
+
+    private record RenderReservation(Bounds bounds, long snapshotBytes) {}
 
     private static long snapshotBytes(CModelSource source, Map<String,Object> request) {
         long textures = 0;
@@ -179,20 +175,18 @@ final class NativeBridgeRendering {
     }
 
     private static Object renderReserved(Callable<CModelingDocument> document, Path workspace, Path output,
-                                         Map<String,Object> request, int[] size, Permit permit, long estimatedSnapshot) throws Exception {
+                                         Map<String,Object> request, RenderReservation reservation, Permit permit) throws Exception {
         try (var guard = NativeBridgeAssets.prepareOutput(workspace, output)) {
             Path staging = Files.createTempDirectory(output.getParent(), ".cubism-render-");
             try {
                 int count;
                 try (var plan = onEditorThread(() -> {
                     var doc = document.call();
-                    var canvas = doc.getModelSource().getCanvas();
-                    if (size[0] != integer(request, "width", canvas.getPixelWidth())
-                            || size[1] != integer(request, "height", canvas.getPixelHeight()))
+                    if (!reservation.bounds.equals(bounds(doc.getModelSource(), request)))
                         throw new IllegalStateException("Canvas changed before rendering began");
-                    permit.increase(snapshotBytes(doc.getModelSource(), request) - estimatedSnapshot);
+                    permit.increase(snapshotBytes(doc.getModelSource(), request) - reservation.snapshotBytes);
                     if (permit.large) closeRenderSessions(null);
-                    return prepare(doc, request);
+                    return prepare(doc, request, reservation.bounds);
                 }, 0)) {
                     writeSet(plan, workspace, staging, request);
                     count = plan.frames.size();
@@ -203,10 +197,12 @@ final class NativeBridgeRendering {
         }
     }
 
+    private record Baseline(Path path, String digest) {}
+
     private static void writeSet(RenderPlan plan, Path workspace, Path staging, Map<String,Object> request) throws Exception {
         var bounds = List.of(plan.x, plan.y, plan.x + plan.w, plan.y + plan.h);
         Path previous = null;
-        var references = new HashMap<String,Path>();
+        var references = new HashMap<String,Baseline>();
         if (request.get("baseline_manifest") != null) {
             previous = NativeBridgeAssets.input(workspace, request.get("baseline_manifest"), ".json");
             if (!(JSONValue.parse(NativeBridgeAssets.readJsonText(previous)) instanceof Map<?,?> baseline)
@@ -223,7 +219,11 @@ final class NativeBridgeRendering {
                 if (match == null) throw new IllegalArgumentException("Missing baseline pose " + frame.name);
                 if (!frame.parameters.equals(match.get("parameters")))
                     throw new IllegalArgumentException("Baseline parameters differ for " + frame.name);
-                references.put(frame.name, NativeBridgeAssets.input(workspace, previous.resolveSibling(frame.name + ".png").toString(), ".png"));
+                Object digest = match.get("sha256");
+                if (match.containsKey("sha256") && (!(digest instanceof String hex) || !hex.matches("[0-9a-fA-F]{64}")))
+                    throw new IllegalArgumentException("Invalid baseline SHA-256 for " + frame.name);
+                Path file = NativeBridgeAssets.input(workspace, previous.resolveSibling(frame.name + ".png").toString(), ".png");
+                references.put(frame.name, new Baseline(file, (String) digest));
             }
         }
         var result = new ArrayList<Object>();
@@ -241,8 +241,12 @@ final class NativeBridgeRendering {
                 var row = map("name", frame.name, "path", file, "parameters", frame.parameters, "sha256", hash(target));
                 if (previous != null) {
                     String diff = frame.name + ".diff.png";
-                    var reference = readBaseline(references.get(frame.name), plan.w, plan.h);
-                    try { row.put("difference", difference(pixels, reference, staging.resolve(diff))); }
+                    var baseline = references.get(frame.name);
+                    var reference = readBaseline(baseline, frame.name, staging, plan.w, plan.h);
+                    try {
+                        row.put("difference", difference(pixels, reference, staging.resolve(diff)));
+                        row.put("baseline_sha256_verified", baseline.digest != null);
+                    }
                     finally { reference.flush(); }
                 }
                 result.add(row);
@@ -260,7 +264,22 @@ final class NativeBridgeRendering {
         return HexFormat.of().formatHex(digest.digest());
     }
 
-    private static BufferedImage readBaseline(Path file, int width, int height) throws IOException {
+    private static BufferedImage readBaseline(Baseline baseline, String pose, Path staging, int width, int height) throws Exception {
+        if (baseline.digest == null) return decodeBaseline(baseline.path, width, height);
+        Path snapshot = Files.createTempFile(staging, ".baseline-", ".png");
+        try {
+            var digest = MessageDigest.getInstance("SHA-256");
+            try (var input = new java.security.DigestInputStream(NativeBridgeAssets.pngStream(baseline.path), digest);
+                 var output = Files.newOutputStream(snapshot)) {
+                input.transferTo(output);
+            }
+            if (!baseline.digest.equalsIgnoreCase(HexFormat.of().formatHex(digest.digest())))
+                throw new IllegalArgumentException("Baseline SHA-256 differs for pose " + pose);
+            return decodeBaseline(snapshot, width, height);
+        } finally { Files.deleteIfExists(snapshot); }
+    }
+
+    private static BufferedImage decodeBaseline(Path file, int width, int height) throws IOException {
         try (var stream = ImageIO.createImageInputStream(file.toFile())) {
             if (stream == null) throw new IOException("Cannot open baseline PNG: " + file.getFileName());
             var readers = ImageIO.getImageReadersByFormatName("PNG");

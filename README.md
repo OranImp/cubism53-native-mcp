@@ -4,11 +4,11 @@
 
 在 Windows x64 上通过 MCP stdio 操作 Live2D Cubism Editor **5.3.03** 和 **5.3.04**，共 93 个工具。桥接器在已运行的官方编辑器进程中调用原生建模、动画、物理、渲染和导出接口。画布预览工具使用 Cubism 官方本机 WebSocket API。
 
-**v0.4.2 源码**为原生桥接加入双向认证，并修复预览重定向、文件输出路径和编辑参数溢出问题。两版编辑器均完成了 93 项工具回归。 [验证记录](VALIDATION.md)
+**v0.5.0 候选版**优化大批次改名、物理作业、时间线和重复预检，修正 Glue 加键预检、纹理偏移、渲染裁剪及基线摘要检查。 [验证记录](VALIDATION.md)
 
 ## 下载
 
-当前发布的便携包为 `v0.4.1`。使用 `v0.4.2` 的修复可按下文从源码安装或构建便携包。
+当前发布的便携包为 `v0.4.1`。可按下文从候选版源码构建 v0.5.0 便携包。
 
 - [Windows x64 便携包 ZIP](https://github.com/OranImp/cubism53-native-mcp/releases/latest/download/Cubism53-Native-MCP-win-x64.zip)
 - [SHA-256 校验文件](https://github.com/OranImp/cubism53-native-mcp/releases/latest/download/Cubism53-Native-MCP-win-x64.zip.sha256)
@@ -183,6 +183,9 @@ python portable/build.py --python-zip python-3.13.17-embed-amd64.zip --wheelhous
 - PSD 重导入先用 `plan_psd_reimport` 检查冲突。缺失层保留原对象。图层重新出现且可唯一匹配同一来源的历史层时，会更新原材质。发生冲突时，把候选的 `key` 填入 `layer_map` 并重新预检。历史候选键形如 `来源GUID:图层键`。需要明确创建新层时，映射值可用 `new`。
 - `edit_batch` 先用 `mode=plan` 获取凭据，再提交同一组编辑与 `plan_id`。部件移动按顺序预检，计划在相关文档状态改变后失效。
 - 5.3.03 的原生 SDK 导出会移除 ArtPath。`export_runtime_package` 会拦截使用可见 ArtPath 或将其用于裁剪的模型。`export_runtime_model` 会返回有关丢失的警告。
+- `preflight_runtime_export`、`export_runtime_model` 和 `export_runtime_package` 支持 `target_version="5.0"` 或 `"5.3"`，默认 5.3。导出会校验 MOC3 实际版本并返回 `moc_version`。5.0 目标拒绝部件离屏及扩展混合模式。Web 5-r.2 的独立运行时验收待完成。
+- 使用 `simulate_physics(execution="job", compact=true)` 或 `job_status(compact=true)` 读取状态和轨迹帧数。通过 `job_status` 分页获取帧。`batch_edit_timeline` 和 `remove_timeline_keys` 的 `compact=true` 只返回实际写入和删除的帧。
+- 姿态差分使用基线清单中的 SHA-256 核对对应 PNG。差分清单用 `baseline_sha256_verified` 标明核验结果。
 - `objects` 可指定 `sections`、`part_guid`、`parameter_id` 及 `object_types`。类型使用返回的名称，例如 `CArtMeshSource`。`parameter_id` 匹配对象的直接普通参数或 Blend Shape 绑定。`object` 可用 `form_guids` 限定关键形，或用 `geometry=false` 省略顶点、网格和 UV。
 - `simulate_physics` 默认返回逐帧轨迹。`result_mode=summary` 返回选定输出的范围，`output_parameter_ids` 用来限定输出，`execution=job` 配合 `request_id` 可异步轮询。4K 及以上的渲染作业独占渲染额度，内存不足时会在分配缓冲前报错。
 - 表情文件的 `Add` 是增量，`Multiply` 是倍率，`Overwrite` 是绝对值。运行包预检和打包使用相同的附件校验，诊断包含出错文件及字段。
