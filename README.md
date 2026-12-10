@@ -2,13 +2,13 @@
 
 **简体中文** · [English](README.en.md) · [日本語](README.ja.md)
 
-在 Windows x64 上通过 MCP stdio 操作 Live2D Cubism Editor **5.3.03** 和 **5.3.04**，共 93 个工具。桥接器在已运行的官方编辑器进程中调用原生建模、动画、物理、渲染和导出接口。画布预览工具使用 Cubism 官方本机 WebSocket API。
+在 Windows x64 上通过 MCP stdio 操作 Live2D Cubism Editor **5.3.03** 和 **5.3.04**，共 94 个工具。桥接器在已运行的官方编辑器进程中调用原生建模、动画、物理、渲染和导出接口。画布预览工具使用 Cubism 官方本机 WebSocket API。
 
-**v0.5.0 候选版**优化大批次改名、物理作业、时间线和重复预检，修正 Glue 加键预检、纹理偏移、渲染裁剪及基线摘要检查。 [验证记录](VALIDATION.md)
+**v0.5.1** 新增 edit_canvas_info，查询或修改画布尺寸、像素原点和 PPU，支持原生撤销及保存。原生 SDK 导出使用模型中保存的原点和 PPU。 [验证记录](VALIDATION.md)
 
 ## 下载
 
-当前发布的便携包为 `v0.4.1`。可按下文从候选版源码构建 v0.5.0 便携包。
+当前发布的便携包为 `v0.4.1`。本地 v0.5.1 便携包可按下文从源码构建。
 
 - [Windows x64 便携包 ZIP](https://github.com/OranImp/cubism53-native-mcp/releases/latest/download/Cubism53-Native-MCP-win-x64.zip)
 - [SHA-256 校验文件](https://github.com/OranImp/cubism53-native-mcp/releases/latest/download/Cubism53-Native-MCP-win-x64.zip.sha256)
@@ -153,6 +153,7 @@ python portable/build.py --python-zip python-3.13.17-embed-amd64.zip --wheelhous
 | `import_psd`、`plan_psd_reimport`、`reimport_psd` | 从 PSD 新建模型、预检图层映射和应用重导入 |
 | `edit_texture_atlas` | 检查图集、新建或调整页、自动排布、手动定位与旋转材质 |
 | `create_animation_scene`、`set_timeline_keys` | 创建或追加关联模型的场景，写入原生参数曲线 |
+| `edit_canvas_info` | 查询或设置尺寸、原点及 PPU，省略设置字段时查询。尺寸调整保留原图形像素坐标。 |
 | `export_physics3`、`export_runtime_model`、`export_motion3` | 导出物理文件、SDK 模型及纹理、单轨动作 |
 | `render_pose_set`、`job_status` | 批量渲染命名姿态，查询批量渲染、原生布网、PSD 和 SDK 导出任务 |
 | `inspect_model_dependencies`、`edit_batch` | 反查模型依赖，预检并以一次原生撤销应用一组编辑 |
@@ -206,3 +207,7 @@ python portable/build.py --python-zip python-3.13.17-embed-amd64.zip --wheelhous
 ## 许可证
 
 桥接源码采用 [MIT 许可证](LICENSE)。运行所需的 Live2D Cubism Editor 由用户单独安装，适用 Live2D 的许可条款。
+
+```json
+{"document_uid":"MODEL_UID","pixels_per_unit":200,"origin_x":101,"origin_y":123}
+```

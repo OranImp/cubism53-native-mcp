@@ -208,7 +208,7 @@ async def exercise(spec, env, work, legacy, expected_version, probe, preview_por
     async with stdio_client(config) as (r,w), ClientSession(r,w) as mcp:
         await mcp.initialize()
         definitions = {tool.name: tool.model_dump(mode='json') for tool in (await mcp.list_tools()).tools}
-        assert len(definitions) == 93
+        assert len(definitions) == 94
         successful = set()
 
         async def invoke(op, *, reject=None, **kwargs):
@@ -537,6 +537,8 @@ async def exercise(spec, env, work, legacy, expected_version, probe, preview_por
         print('PSD_UNDO_REDO_REOPEN_PIXELS_OK', flush=True)
         print('PHYSICS_RUNTIME_AND_ANIMATION_EXPORT_OK', flush=True)
         await check_expansion(invoke, work, editor, pid, probe, high_resolution, extended)
+        from canvas_smoke import check_canvas
+        await check_canvas(invoke, work, editor)
         if performance:
             await check_performance(invoke, work, pid, extended, performance_scope)
         if probe:

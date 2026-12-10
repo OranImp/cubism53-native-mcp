@@ -435,6 +435,7 @@ public final class NativeBridge {
             throw new IllegalStateException("Automatic mesh generation is running: " + activeAutoMesh.id);
         switch (op) {
             case "describe": return describe(doc);
+            case "edit_canvas_info": return NativeBridgeModel.editCanvas(doc, request);
             case "create_part": {
                 var parent = request.get("parent_part_guid") instanceof String guid ? requirePart(source, guid) : source.getRootPart();
                 var id = new com.live2d.cubism.doc.model.id.CPartId("Part" + UUID.randomUUID().toString().replace("-", ""));
@@ -896,6 +897,7 @@ public final class NativeBridge {
             "name", source.getName(), "file_editor_edition_code", source.getEditorEdition() == null ? null : source.getEditorEdition().a(),
             "target_version", String.valueOf(source.getTargetVersion()),
             "canvas_width", source.getCanvas().getPixelWidth(), "canvas_height", source.getCanvas().getPixelHeight(),
+            "canvas_info", NativeBridgeModel.canvasInfo(source),
             "drawables", source.getDrawableSourceSet().getSources().size(), "deformers", deformers,
             "materials",source.getTextureManager().getAllModelImages().size(),
             "modified", doc.isModifiedAfterSaving(), "undo_position", doc.getUndoManager().getCurrentPos(),

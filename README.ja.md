@@ -2,13 +2,13 @@
 
 [简体中文](README.md) · [English](README.en.md) · **日本語**
 
-Windows x64 で MCP stdio を通じて Live2D Cubism Editor **5.3.03** と **5.3.04** を操作できます。93 個のツールから、起動中のエディタのモデリング、アニメーション、物理演算、レンダリング、書き出しの各機能を呼び出せます。キャンバスのプレビューには Cubism 公式のローカル WebSocket API を使用します。
+Windows x64 で MCP stdio を通じて Live2D Cubism Editor **5.3.03** と **5.3.04** を操作できます。94 個のツールから、起動中のエディタのモデリング、アニメーション、物理演算、レンダリング、書き出しの各機能を呼び出せます。キャンバスのプレビューには Cubism 公式のローカル WebSocket API を使用します。
 
-**v0.5.0 候補版**では、一括名前変更、物理演算ジョブ、タイムライン編集、繰り返しの事前確認を効率化しました。グルーのキー追加の事前確認、テクスチャのオフセット、描画範囲、比較元画像の検証も修正しました。 [検証記録](VALIDATION.md)
+**v0.5.1** では edit_canvas_info でキャンバス寸法、ピクセル原点、PPU を取得・変更できます。ネイティブの元に戻す操作と保存に対応し、SDK 書き出しにも反映します。 [検証記録](VALIDATION.md)
 
 ## ダウンロード
 
-公開済みのポータブル版は `v0.4.1` です。v0.5.0 候補版は、下記の手順でソースからビルドできます。
+公開済みのポータブル版は `v0.4.1` です。下記の手順で v0.5.1 をソースからビルドできます。
 
 - [Windows x64 ポータブル版 ZIP](https://github.com/OranImp/cubism53-native-mcp/releases/latest/download/Cubism53-Native-MCP-win-x64.zip)
 - [SHA-256 チェックサムファイル](https://github.com/OranImp/cubism53-native-mcp/releases/latest/download/Cubism53-Native-MCP-win-x64.zip.sha256)
@@ -153,6 +153,7 @@ ZIP と SHA-256 チェックサムファイルが生成されます。サード�
 | `import_psd`、`plan_psd_reimport`、`reimport_psd` | PSD からモデルを作成し、レイヤーの対応を事前確認して再読み込みします。 |
 | `edit_texture_atlas` | テクスチャアトラスの確認、ページの追加やサイズ変更、マテリアルの自動配置や手動配置・回転を行います。 |
 | `create_animation_scene`、`set_timeline_keys` | モデルをリンクしたシーンの作成・追加や、パラメータカーブへのキーの書き込みを行います。 |
+| `edit_canvas_info` | 寸法、原点、PPU の取得と変更。設定項目を省略すると取得します。寸法変更時も画像のピクセル座標を保持します。 |
 | `export_physics3`、`export_runtime_model`、`export_motion3` | 物理演算ファイル、SDK 用モデルとテクスチャ、単一トラックのモーションを書き出します。 |
 | `render_pose_set`、`job_status` | 名前付きポーズをまとめて描画し、レンダリング、メッシュ自動生成、PSD、SDK 書き出しのジョブ状態を確認します。 |
 | `inspect_model_dependencies`、`edit_batch` | モデルの依存関係を調べ、複数の編集を事前検証して、1 回で取り消せる単位で適用します。 |
@@ -205,3 +206,7 @@ ZIP と SHA-256 チェックサムファイルが生成されます。サード�
 ## ライセンス
 
 ブリッジのソースコードには MIT ライセンスを適用します。Live2D Cubism Editor は Live2D の利用規約に従って別途インストールしてください。 [MIT ライセンス](LICENSE)
+
+```json
+{"document_uid":"MODEL_UID","pixels_per_unit":200,"origin_x":101,"origin_y":123}
+```

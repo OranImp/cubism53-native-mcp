@@ -2,13 +2,13 @@
 
 [简体中文](README.md) · **English** · [日本語](README.ja.md)
 
-Operate Live2D Cubism Editor **5.3.03** and **5.3.04** on Windows x64 through MCP stdio. The bridge provides 93 tools and calls the running editor's native modeling, animation, physics, rendering, and export functions. Canvas preview uses Cubism's official local WebSocket API.
+Operate Live2D Cubism Editor **5.3.03** and **5.3.04** on Windows x64 through MCP stdio. The bridge provides 94 tools and calls the running editor's native modeling, animation, physics, rendering, and export functions. Canvas preview uses Cubism's official local WebSocket API.
 
-**The v0.5.0 candidate** reduces work in bulk renaming, physics jobs, timeline edits and repeated preflights. It also fixes Glue key preflight, texture offsets, render crops and baseline verification. [Validation record](VALIDATION.md)
+**v0.5.1** adds edit_canvas_info to read or update canvas dimensions, pixel origin and PPU with native undo and persistence. SDK exports use the saved model origin and PPU. [Validation record](VALIDATION.md)
 
 ## Downloads
 
-The published portable bundle is `v0.4.1`. Follow the build instructions below to package the v0.5.0 candidate from source.
+The published portable bundle is `v0.4.1`. Build v0.5.1 locally using the instructions below.
 
 - [Windows x64 portable ZIP](https://github.com/OranImp/cubism53-native-mcp/releases/latest/download/Cubism53-Native-MCP-win-x64.zip)
 - [SHA-256 checksum file](https://github.com/OranImp/cubism53-native-mcp/releases/latest/download/Cubism53-Native-MCP-win-x64.zip.sha256)
@@ -153,6 +153,7 @@ The build produces the ZIP and its SHA-256 file. Third-party runtimes and their 
 | `import_psd`, `plan_psd_reimport`, `reimport_psd` | Create a model from a PSD, preflight its layer mappings, and reimport. |
 | `edit_texture_atlas` | Inspect texture atlases, create or resize pages, lay out materials automatically, or place and rotate them manually. |
 | `create_animation_scene`, `set_timeline_keys` | Create or append a scene with a linked model and write native parameter curves. |
+| `edit_canvas_info` | Read or set dimensions, pixel origin and PPU. Omit settings to inspect. Resizing retains artwork pixel coordinates. |
 | `export_physics3`, `export_runtime_model`, `export_motion3` | Export physics, an SDK model and textures, or a motion from one track. |
 | `render_pose_set`, `job_status` | Render named poses and check render, automatic mesh, PSD, and SDK export jobs. |
 | `inspect_model_dependencies`, `edit_batch` | Look up model dependencies and preflight and apply edits in one native undo group. |
@@ -205,3 +206,7 @@ These tests use temporary local ports to exercise stdio tool discovery, structur
 ## License
 
 The bridge source is released under the MIT License. Install Live2D Cubism Editor separately under Live2D's license terms. [MIT License](LICENSE)
+
+```json
+{"document_uid":"MODEL_UID","pixels_per_unit":200,"origin_x":101,"origin_y":123}
+```

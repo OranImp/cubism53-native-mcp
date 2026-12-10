@@ -243,6 +243,23 @@ async def cubism_native_document(document_uid:str) -> dict[str,Any]:
     return await native('describe',document_uid=document_uid)
 
 @mcp.tool()
+async def cubism_native_edit_canvas_info(document_uid: str, width: Int32 | None = None,
+                                          height: Int32 | None = None,
+                                          origin_x: Int32 | None = None, origin_y: Int32 | None = None,
+                                          pixels_per_unit: float | None = None,
+                                          expected_revision: str | None = None) -> dict[str, Any]:
+    """Read or edit native canvas pixel dimensions, pixel origin and positive PPU with one undo.
+
+    Omitted values keep their current values. Coordinates use the Editor's native pixel convention.
+    Artwork coordinates are retained when changing the canvas bounds.
+    """
+    options = {key: value for key, value in dict(width=width, height=height, origin_x=origin_x,
+               origin_y=origin_y, pixels_per_unit=pixels_per_unit).items() if value is not None}
+    return await native('edit_canvas_info', document_uid=document_uid,
+                        expected_revision=expected_revision, **options)
+
+
+@mcp.tool()
 async def cubism_native_import_png(document_uid:str,path:str,name:str,affine:list[float],draw_order:int=500) -> dict[str,Any]:
     """Import a workspace PNG as native material and ArtMesh, preserving native undo.
 

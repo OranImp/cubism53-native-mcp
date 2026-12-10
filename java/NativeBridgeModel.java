@@ -15,6 +15,51 @@ import java.util.*;
 import static cubism53.mcp.NativeBridge.*;
 
 final class NativeBridgeModel {
+    static Map<String,Object> canvasInfo(CModelSource source) {
+        var canvas = source.getCanvas();
+        var info = source.getModelInfo();
+        var origin = info.getOriginInPixels();
+        return map("width", canvas.getPixelWidth(), "height", canvas.getPixelHeight(),
+            "origin_x", origin.getX(), "origin_y", origin.getY(), "pixels_per_unit", info.getPixelsPerUnit());
+    }
+
+    static Object editCanvas(CModelingDocument doc, Map<String,Object> request) {
+        var source = doc.getModelSource();
+        var canvas = source.getCanvas();
+        var info = source.getModelInfo();
+        int width = integer(request, "width", canvas.getPixelWidth());
+        int height = integer(request, "height", canvas.getPixelHeight());
+        int x = integer(request, "origin_x", info.getOriginInPixels().getX());
+        int y = integer(request, "origin_y", info.getOriginInPixels().getY());
+        float ppu = request.containsKey("pixels_per_unit")
+            ? finite(request.get("pixels_per_unit"), "pixels_per_unit") : info.getPixelsPerUnit();
+        if (width < CModelSource.MIN_CANVAS_WIDTH || height < CModelSource.MIN_CANVAS_HEIGHT
+                || width > CModelSource.MAX_CANVAS_SIZE || height > CModelSource.MAX_CANVAS_SIZE)
+            throw new IllegalArgumentException("Canvas dimensions are outside the native range");
+        if (ppu <= 0 || !Float.isFinite(ppu) || !Float.isFinite(width / ppu) || !Float.isFinite(height / ppu))
+            throw new IllegalArgumentException("PPU must be positive and yield finite canvas units");
+        var before = canvasInfo(source);
+        boolean changed = width != canvas.getPixelWidth() || height != canvas.getPixelHeight()
+            || x != info.getOriginInPixels().getX() || y != info.getOriginInPixels().getY() || ppu != info.getPixelsPerUnit();
+        if (changed) {
+            var undo = new GroupUndo("Native bridge: canvas info");
+            undo.plusAssign(new com.live2d.undo.SimpleUndo("Canvas size", canvas, new com.live2d.core.a()));
+            undo.plusAssign(new com.live2d.undo.SimpleUndo("Canvas origin and PPU", info, new com.live2d.core.a()));
+            try {
+                canvas.setPixelSize(width, height);
+                info.setOriginInPixels(new com.live2d.type.CPoint(x, y));
+                info.setPixelsPerUnit(ppu);
+            } catch (RuntimeException | Error error) {
+                undo.undo();
+                refresh(doc);
+                throw error;
+            }
+            finishEdit(doc, undo);
+        }
+        return map("document_uid", doc.getDocumentUID(), "applied", changed, "before", before,
+            "canvas_info", canvasInfo(source), "revision", revision(doc));
+    }
+
     static List<Float> colorInfo(CFloatColor color) {
         return List.of(color.getR(), color.getG(), color.getB(), color.getA());
     }

@@ -951,7 +951,12 @@ final class NativeBridgeAssets {
         var options = new CModelExportSettingDialogData();
         options.setVersion(check.format.nativeFormat);
         var exporter = new com.live2d.cubism.doc.model.exporter.w();
-        exporter.a(options.toMocSetting());
+        var mocSettings = options.toMocSetting();
+        var info = source.getModelInfo();
+        mocSettings.setPixelsPerUnit(info.getPixelsPerUnit());
+        mocSettings.setOriginX(info.getOriginInPixels().getX());
+        mocSettings.setOriginY(info.getOriginInPixels().getY());
+        exporter.a(mocSettings);
         var context = new com.live2d.core.a();
         var exportSource = context.a(() -> source.deepCopy(context));
         try {
